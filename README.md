@@ -5,12 +5,19 @@ Mouse pilini menü çubuğunda (Mac) ya da görev çubuğunda (Windows) göstere
 - **Mouse pil yüzdesi bildiriyorsa** (Magic Mouse, Windows'ta çoğu Bluetooth LE mouse) gerçek yüzdeyi gösterir.
 - **Bildirmiyorsa** (USB alıcılı, kalem pilli mouse'ların çoğu) pilin kaç gündür takılı olduğunu sayar. Pili değiştirince "Pili bugün değiştirdim" düğmesine basın. Tahmini yüzde göstermez.
 
+## Tarayıcı (kurulum yok)
+
+https://braincadeinfo-droid.github.io/mouse-sarj/
+
+Pilin kaç gündür takılı olduğunu sayar, pil yüzdesi okuyamaz. Tarih yalnızca o tarayıcıda saklanır.
+
 ## Windows 10 / 11
 
 1. [MouseSarj.exe dosyasını indirin](https://github.com/braincadeinfo-droid/mouse-sarj/releases/latest/download/MouseSarj.exe).
 2. Çift tıklayıp açın. Kurulum gerekmez.
 
 Program imzasız olduğu için Windows ilk açılışta uyarabilir: "Ek bilgi", sonra "Yine de çalıştır".
+"Akıllı Uygulama Denetimi" engelliyorsa tek uygulamaya izin verilemez, tarayıcı sürümünü kullanın.
 
 Pencereyi kapatınca program görev çubuğunun sağındaki simgede çalışmaya devam eder. Simge görünmüyorsa `^` okunun altındadır. Pencereyi geri açmak için simgeye tıklayın ya da `MouseSarj.exe` dosyasını yeniden açın.
 

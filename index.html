@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mouse Şarj</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif;
+         background: light-dark(#eef1f4, #16191d); color: light-dark(#1b1f24, #eceff2); }
+  main { box-sizing: border-box; width: min(340px, calc(100vw - 32px)); padding: 28px; border-radius: 16px; background: light-dark(#fff, #22272d); }
+  h1 { margin: 0 0 20px; font-size: 26px; line-height: 1.25; }
+  label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+  label[hidden] { display: none; }
+  input, button { font: inherit; border-radius: 8px; padding: 8px 10px; }
+  input { border: 1px solid light-dark(#8b949e, #6b7580); background: transparent; color: inherit; }
+  button { width: 100%; padding: 12px; border: 0; background: #1f6feb; color: #fff; font-weight: 600; cursor: pointer; }
+  button:hover { background: #1a5fcc; }
+  :focus-visible { outline: 3px solid light-dark(#0b3d91, #9cc4ff); outline-offset: 2px; }
+</style>
+<main>
+  <h1 aria-live="polite"></h1>
+  <label hidden>Değişim tarihi <input type="date" min="2000-01-01"></label>
+  <button>Pili bugün değiştirdim</button>
+</main>
+<script>
+  const [title, row, input, button] = ["h1", "label", "input", "button"].map(s => document.querySelector(s));
+
+  // Dates are local "YYYY-MM-DD" text; UTC is only used to count days without daylight-saving errors.
+  const today = (d = new Date()) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+  const daysBetween = (from, to) => Math.max(0, (Date.parse(from) - Date.parse(to)) / -864e5);
+  console.assert(daysBetween("2026-12-17", "2026-12-29") === 12 && daysBetween("2026-12-30", "2026-12-29") === 0
+    && daysBetween("2026-03-28", "2026-03-30") === 2 && today(new Date(2026, 0, 5, 23, 59)) === "2026-01-05", "date check failed");
+
+  function render() {
+    const date = localStorage.getItem("changedOn");
+    const days = date && daysBetween(date, today());
+    title.textContent = !date ? "Pil tarihi girilmedi" : days ? `Pil ${days} gündür takılı` : "Pil bugün takıldı";
+    document.title = date ? `${days} gün · Mouse Şarj` : "Mouse Şarj";
+    row.hidden = !date;
+    input.max = today();
+    if (date && document.activeElement !== input) input.value = date;
+  }
+  function save(date) { localStorage.setItem("changedOn", date); render(); }
+
+  button.onclick = () => save(today());
+  // Half-typed dates are out of range or empty; keep the last good one.
+  input.onchange = () => { if (input.value && input.checkValidity()) save(input.value); };
+  input.onblur = render;
+  document.onvisibilitychange = render;
+  setInterval(render, 60000);
+  render();
+</script>
