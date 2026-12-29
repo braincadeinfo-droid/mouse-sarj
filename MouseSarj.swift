@@ -16,6 +16,43 @@ func daysSince(_ date: Date, now: Date = .now) -> Int {
     return max(0, cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0)
 }
 
+/// Battery wear, counted in days of typical use.
+/// The 180-day life is Microsoft's rating for its Mobile Mouse 1850. The idle/active rates are assumptions:
+/// they add up to one day of wear for 4 active and 20 idle hours.
+enum Wear {
+    static let lifeDays = 180.0, idle = 1.0 / 3, active = 13.0 / 3
+
+    /// `before` and `now` are packet counts; nil means the count could not be read.
+    static func days(seconds: Double, before: Int?, now: Int?) -> Double {
+        var rate = 1.0 // Unknown, restarted counter, or a gap too long to tell how much of it was use.
+        if let before, let now {
+            if now == before { rate = idle } else if now > before, seconds <= 300 { rate = active }
+        }
+        return max(0, seconds) / 86400 * rate
+    }
+
+    /// Never 0: a mouse that still works is not empty.
+    static func percent(used: Double) -> Int { Int(min(100, max(1, (100 * (1 - used / lifeDays)).rounded()))) }
+}
+
+/// Packets received from mice since they were plugged in, read without opening them (no permission needed).
+/// "DebugState" is undocumented, so callers must cope with nil.
+func mousePackets() -> Int? {
+    var iterator: io_iterator_t = 0
+    let match = ["IOProviderClass": "IOHIDDevice",
+                 "IOPropertyMatch": ["PrimaryUsagePage": kHIDPage_GenericDesktop, "PrimaryUsage": kHIDUsage_GD_Mouse]] as CFDictionary
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) == KERN_SUCCESS else { return nil }
+    defer { IOObjectRelease(iterator) }
+    var total: Int?
+    while case let service = IOIteratorNext(iterator), service != 0 {
+        defer { IOObjectRelease(service) }
+        func prop(_ key: String) -> Any? { IORegistryEntryCreateCFProperty(service, key as CFString, nil, 0)?.takeRetainedValue() }
+        if (prop("Product") as? String)?.localizedCaseInsensitiveContains("trackpad") == true || prop("Built-In") as? Bool == true { continue }
+        if let count = (prop("DebugState") as? [String: Any])?["InputReportCount"] as? Int { total = (total ?? 0) + count }
+    }
+    return total
+}
+
 /// First mouse that publishes a real battery percentage to macOS.
 func readMouseBattery() -> (name: String, percent: Int)? {
     var iterator: io_iterator_t = 0
@@ -46,8 +83,14 @@ final class Model: ObservableObject {
     @Published var signal: String?
     @Published var openError: IOReturn?
     @Published var changedOn = UserDefaults.standard.object(forKey: "changedOn") as? Date {
-        didSet { UserDefaults.standard.set(changedOn, forKey: "changedOn") }
+        didSet {
+            UserDefaults.standard.set(changedOn, forKey: "changedOn")
+            restartWear()
+        }
     }
+    @Published private var used = UserDefaults.standard.double(forKey: "usedDays")
+    private var tick = UserDefaults.standard.object(forKey: "tick") as? Date
+    private var packets = UserDefaults.standard.object(forKey: "packets") as? Int
     private let hid = IOHIDManagerCreate(kCFAllocatorDefault, 0)
 
     init() {
@@ -66,8 +109,33 @@ final class Model: ObservableObject {
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
+    /// Nothing was measured before now, so assume typical use since the battery went in.
+    private func restartWear() {
+        used = changedOn.map { Double(daysSince($0)) } ?? 0
+        saveWear(at: .now, packets: mousePackets())
+    }
+
+    private func saveWear(at time: Date, packets count: Int?) {
+        tick = time
+        packets = count
+        UserDefaults.standard.set(used, forKey: "usedDays")
+        UserDefaults.standard.set(time, forKey: "tick")
+        UserDefaults.standard.set(count, forKey: "packets")
+    }
+
+    var estimate: Int? { changedOn == nil ? nil : Wear.percent(used: used) }
+
     func refresh() {
         battery = readMouseBattery()
+        if battery == nil, changedOn != nil {
+            if let tick {
+                let now = Date.now, count = mousePackets()
+                used += Wear.days(seconds: now.timeIntervalSince(tick), before: packets, now: count)
+                saveWear(at: now, packets: count)
+            } else {
+                restartWear()
+            }
+        }
         receiverConnected = !((IOHIDManagerCopyDevices(hid) as? Set<IOHIDDevice>) ?? []).isEmpty
         // Re-publish so the day counter rolls over at midnight.
         objectWillChange.send()
@@ -75,8 +143,20 @@ final class Model: ObservableObject {
 
     var menuText: String {
         if let battery { return "%\(battery.percent)" }
-        if let changedOn { return "\(daysSince(changedOn)) gün" }
+        if let estimate { return "~%\(estimate)" }
         return "?"
+    }
+}
+
+struct Level: View {
+    let text: String
+    let percent: Int
+
+    var body: some View {
+        Text(text).font(.system(size: 34, weight: .semibold)).monospacedDigit()
+        ProgressView(value: Double(percent), total: 100)
+            .tint(percent <= 20 ? .red : .green)
+            .accessibilityLabel("Mouse pili")
     }
 }
 
@@ -87,22 +167,19 @@ struct Panel: View {
         VStack(alignment: .leading, spacing: 12) {
             if let battery = model.battery {
                 Text(battery.name).font(.headline)
-                Text("%\(battery.percent)").font(.system(size: 34, weight: .semibold)).monospacedDigit()
-                ProgressView(value: Double(battery.percent), total: 100)
-                    .tint(battery.percent <= 20 ? .red : .green)
-                    .accessibilityLabel("Mouse şarjı")
+                Level(text: "%\(battery.percent)", percent: battery.percent)
             } else {
-                Text(model.receiverConnected ? "Microsoft kablosuz mouse" : "Pil yüzdesi yok").font(.headline)
-                Text(model.receiverConnected
-                     ? "Bu mouse pil yüzdesi bildirmiyor."
-                     : "Bağlı mouse pil yüzdesi bildirmiyor.")
-                    .foregroundStyle(.secondary)
-                Divider()
-                if let changedOn = model.changedOn {
-                    Text("Pil \(daysSince(changedOn)) gündür takılı").font(.title3.weight(.semibold))
-                    DatePicker("Değişim tarihi", selection: Binding(get: { changedOn }, set: { model.changedOn = $0 }),
-                               in: ...Date.now, displayedComponents: .date)
+                Text(model.receiverConnected ? "Microsoft kablosuz mouse" : "Mouse").font(.headline)
+                if let estimate = model.estimate, let changedOn = model.changedOn {
+                    Level(text: "~%\(estimate)", percent: estimate)
+                    Text("Tahmini. Pil \(daysSince(changedOn) == 0 ? "bugün takıldı" : "\(daysSince(changedOn)) gündür takılı").").foregroundStyle(.secondary)
+                } else {
+                    Text("Pili ne zaman taktın?").font(.title3.weight(.semibold))
+                    Text("Mouse yüzde bildirmiyor. Tahmin için tarih gerekli.").foregroundStyle(.secondary)
                 }
+                Divider()
+                DatePicker("Değişim tarihi", selection: Binding(get: { model.changedOn ?? .now }, set: { model.changedOn = $0 }),
+                           in: ...Date.now, displayedComponents: .date)
                 Button("Pili bugün değiştirdim") { model.changedOn = .now }
             }
             if let signal = model.signal {
@@ -150,6 +227,15 @@ func selfTest() -> Never {
     precondition(daysSince(noon, now: noon) == 0)
     precondition(daysSince(noon.addingTimeInterval(-13 * 3600), now: noon) == 1)
     precondition(daysSince(noon.addingTimeInterval(86400), now: noon) == 0)
-    print("ok")
+    precondition([0, 90, 162, 180, 400].map { Wear.percent(used: $0) } == [100, 50, 10, 1, 1])
+    let day = 86400.0
+    precondition(abs(1440 * Wear.days(seconds: 60, before: 5, now: 5) - 1.0 / 3) < 1e-9, "idle")
+    precondition(abs(240 * Wear.days(seconds: 60, before: 5, now: 9) + 1200 * Wear.days(seconds: 60, before: 9, now: 9) - 1) < 1e-9, "typical day")
+    precondition(Wear.days(seconds: day, before: 5, now: 9) == 1, "long gap")
+    precondition(Wear.days(seconds: day, before: 5, now: 5) == 1.0 / 3, "asleep")
+    precondition(Wear.days(seconds: 60, before: 9, now: 5) == 60 / day, "restarted counter")
+    precondition(Wear.days(seconds: 60, before: nil, now: 5) == 60 / day, "unreadable counter")
+    precondition(Wear.days(seconds: -60, before: 5, now: 9) == 0, "clock set back")
+    print("ok, mouse packets:", mousePackets().map(String.init) ?? "unreadable")
     exit(0)
 }

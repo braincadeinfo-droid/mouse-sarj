@@ -8,9 +8,12 @@
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif;
          background: light-dark(#eef1f4, #16191d); color: light-dark(#1b1f24, #eceff2); }
   main { box-sizing: border-box; width: min(340px, calc(100vw - 32px)); padding: 28px; border-radius: 16px; background: light-dark(#fff, #22272d); }
-  h1 { margin: 0 0 20px; font-size: 26px; line-height: 1.25; }
+  h1 { margin: 0; font-size: 26px; line-height: 1.25; }
+  .known h1 { font-size: 48px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  p { margin: 8px 0 20px; color: light-dark(#57606a, #aab4be); }
+  meter { display: none; width: 100%; height: 16px; margin-top: 12px; }
+  .known meter { display: block; }
   label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
-  label[hidden] { display: none; }
   input, button { font: inherit; border-radius: 8px; padding: 8px 10px; }
   input { border: 1px solid light-dark(#8b949e, #6b7580); background: transparent; color: inherit; }
   button { width: 100%; padding: 12px; border: 0; background: #1f6feb; color: #fff; font-weight: 600; cursor: pointer; }
@@ -18,12 +21,12 @@
   :focus-visible { outline: 3px solid light-dark(#0b3d91, #9cc4ff); outline-offset: 2px; }
 </style>
 <main>
-  <h1 aria-live="polite"></h1>
-  <label hidden>Değişim tarihi <input type="date" min="2000-01-01"></label>
+  <div aria-live="polite"><h1></h1><meter min="0" max="100" low="21" high="22" optimum="100" aria-label="Mouse pili"></meter><p></p></div>
+  <label>Değişim tarihi <input type="date" min="2000-01-01"></label>
   <button>Pili bugün değiştirdim</button>
 </main>
 <script>
-  const [title, row, input, button] = ["h1", "label", "input", "button"].map(s => document.querySelector(s));
+  const [main, title, meter, detail, input, button] = ["main", "h1", "meter", "p", "input", "button"].map(s => document.querySelector(s));
 
   // Dates are local "YYYY-MM-DD" text; UTC is only used to count days without daylight-saving errors.
   const today = (d = new Date()) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-");
@@ -31,12 +34,19 @@
   console.assert(daysBetween("2026-12-17", "2026-12-29") === 12 && daysBetween("2026-12-30", "2026-12-29") === 0
     && daysBetween("2026-03-28", "2026-03-30") === 2 && today(new Date(2026, 0, 5, 23, 59)) === "2026-01-05", "date check failed");
 
+  // A page cannot see mouse use, so this assumes typical use of a battery rated for 180 days (Microsoft Mobile Mouse 1850).
+  // Never 0: a mouse that still works is not empty.
+  const percentLeft = days => Math.min(100, Math.max(1, Math.round(100 * (1 - days / 180))));
+  console.assert([0, 90, 162, 180, 400].map(percentLeft).join() === "100,50,10,1,1", "percent check failed");
+
   function render() {
     const date = localStorage.getItem("changedOn");
-    const days = date && daysBetween(date, today());
-    title.textContent = !date ? "Pil tarihi girilmedi" : days ? `Pil ${days} gündür takılı` : "Pil bugün takıldı";
-    document.title = date ? `${days} gün · Mouse Şarj` : "Mouse Şarj";
-    row.hidden = !date;
+    const days = date && daysBetween(date, today()), percent = date && percentLeft(days);
+    main.className = date ? "known" : "";
+    title.textContent = date ? `~%${percent}` : "Pili ne zaman taktın?";
+    detail.textContent = date ? `Tahmini. Pil ${days ? days + " gündür takılı" : "bugün takıldı"}.` : "Tahmin için tarih gerekli.";
+    meter.value = percent || 0;
+    document.title = date ? `~%${percent} · Mouse Şarj` : "Mouse Şarj";
     input.max = today();
     if (date && document.activeElement !== input) input.value = date;
   }

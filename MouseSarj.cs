@@ -115,17 +115,90 @@ class DateFile
     }
 }
 
+// Battery wear, counted in days of typical use.
+// The 180-day life is Microsoft's rating for its Mobile Mouse 1850. The idle/active rates are assumptions:
+// they add up to one day of wear for 4 active and 20 idle hours.
+static class Wear
+{
+    const double LifeDays = 180, Idle = 1.0 / 3, Active = 13.0 / 3;
+
+    public static double Days(double seconds, bool moved)
+    {
+        // After a long gap (sleep, program closed) nobody knows how much of it was use.
+        double rate = !moved ? Idle : seconds <= 300 ? Active : 1;
+        return Math.Max(0, seconds) / 86400 * rate;
+    }
+
+    // Never 0: a mouse that still works is not empty.
+    public static int Percent(double used)
+    {
+        return (int)Math.Min(100, Math.Max(1, Math.Round(100 * (1 - used / LifeDays), MidpointRounding.AwayFromZero)));
+    }
+}
+
+// Measured wear, kept in its own file so that damage here never loses the battery date.
+class WearFile
+{
+    readonly string path;
+    public double? Used { get; private set; }
+    DateTime tick;
+    Point cursor;
+
+    public WearFile(string path)
+    {
+        this.path = path;
+        double used;
+        long ticks;
+        int x, y;
+        CultureInfo plain = CultureInfo.InvariantCulture;
+        string[] parts = File.Exists(path) ? File.ReadAllText(path).Split(' ') : new string[0];
+        if (parts.Length == 4 && double.TryParse(parts[0], NumberStyles.Float, plain, out used) && used >= 0 && used < 1e6
+            && long.TryParse(parts[1], NumberStyles.None, plain, out ticks) && ticks <= DateTime.MaxValue.Ticks
+            && int.TryParse(parts[2], NumberStyles.AllowLeadingSign, plain, out x) && int.TryParse(parts[3], NumberStyles.AllowLeadingSign, plain, out y))
+        {
+            Used = used;
+            tick = new DateTime(ticks, DateTimeKind.Utc);
+            cursor = new Point(x, y);
+        }
+    }
+
+    // Nothing was measured before now, so assume typical use since the battery went in.
+    public void Restart(DateTime changedOn, DateTime utc, Point at) { Save(DateFile.DaysSince(changedOn, utc.ToLocalTime()), utc, at); }
+
+    // shortcut: a touchpad also moves the pointer and counts as mouse use, read per-device raw input if that matters.
+    public void Update(DateTime changedOn, DateTime utc, Point at)
+    {
+        if (Used.HasValue) Save(Used.Value + Wear.Days((utc - tick).TotalSeconds, at != cursor), utc, at);
+        else Restart(changedOn, utc, at);
+    }
+
+    void Save(double used, DateTime utc, Point at)
+    {
+        Used = used;
+        tick = utc;
+        cursor = at;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, string.Format(CultureInfo.InvariantCulture, "{0:R} {1} {2} {3}", used, utc.Ticks, at.X, at.Y));
+        }
+        catch (IOException) { } // The next minute writes it again.
+        catch (UnauthorizedAccessException) { }
+    }
+}
+
 class Panel : Form
 {
     [DllImport("user32.dll")]
     static extern bool DestroyIcon(IntPtr handle);
 
     readonly DateFile file;
+    readonly WearFile wear;
     readonly NotifyIcon tray = new NotifyIcon();
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 60000 };
     readonly Label title = new Label { AutoSize = true, Margin = new Padding(3, 3, 3, 6) };
     readonly Label detail = new Label { AutoSize = true, Margin = new Padding(3, 3, 3, 8) };
-    readonly ProgressBar bar = new ProgressBar { Width = 220, Height = 10, Margin = new Padding(3, 3, 3, 10), AccessibleName = "Mouse şarjı" };
+    readonly ProgressBar bar = new ProgressBar { Width = 220, Height = 10, Margin = new Padding(3, 3, 3, 10), AccessibleName = "Mouse pili" };
     readonly Label dateLabel = new Label { AutoSize = true, Text = "Değişim tarihi", Anchor = AnchorStyles.Left };
     readonly DateTimePicker picker = new DateTimePicker { Format = DateTimePickerFormat.Short, ShowUpDown = true, Width = 120, AccessibleName = "Değişim tarihi" };
     // One row, shown as a unit: showing its parts one by one lets WinForms reorder them.
@@ -137,9 +210,10 @@ class Panel : Form
     IntPtr iconHandle;
     bool rendering;
 
-    public Panel(DateFile file)
+    public Panel(DateFile file, WearFile wear)
     {
         this.file = file;
+        this.wear = wear;
         Text = "Mouse Şarj";
         Font = SystemFonts.MessageBoxFont;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -175,10 +249,17 @@ class Panel : Form
     void SetDate(DateTime date)
     {
         file.Save(date);
+        wear.Restart(date, DateTime.UtcNow, Cursor.Position);
         UpdateNow();
     }
 
-    void UpdateNow() { Render(Devices.MouseBattery(), file.Load()); }
+    void UpdateNow()
+    {
+        Battery battery = Devices.MouseBattery();
+        DateTime? date = file.Load();
+        if (battery == null && date.HasValue) wear.Update(date.Value, DateTime.UtcNow, Cursor.Position);
+        Render(battery, date);
+    }
 
     public void Open()
     {
@@ -201,20 +282,22 @@ class Panel : Form
     {
         rendering = true;
         int days = date.HasValue ? DateFile.DaysSince(date.Value, DateTime.Now) : 0;
-        title.Font = battery != null ? bigTitle : smallTitle;
-        title.Text = battery != null ? "%" + battery.Percent : date.HasValue ? "Pil " + days + " gündür takılı" : "Pil tarihi girilmedi";
-        detail.Text = battery != null ? battery.Name : "Bağlı mouse pil yüzdesi bildirmiyor.";
-        bar.Visible = battery != null;
-        bar.Value = battery != null ? battery.Percent : 0;
-        dateRow.Visible = battery == null && date.HasValue;
-        changed.Visible = battery == null;
+        int? percent = battery != null ? battery.Percent : date.HasValue ? Wear.Percent(wear.Used ?? 0) : (int?)null;
+        title.Font = percent.HasValue ? bigTitle : smallTitle;
+        title.Text = battery != null ? "%" + percent : date.HasValue ? "~%" + percent : "Pili ne zaman taktın?";
+        detail.Text = battery != null ? battery.Name
+            : date.HasValue ? "Tahmini. Pil " + (days == 0 ? "bugün takıldı." : days + " gündür takılı.")
+            : "Mouse yüzde bildirmiyor. Tahmin için tarih gerekli.";
+        bar.Visible = percent.HasValue;
+        bar.Value = percent ?? 0;
+        dateRow.Visible = changed.Visible = battery == null;
         picker.MaxDate = DateTime.Today;
         if (date.HasValue) picker.Value = date.Value < picker.MinDate ? picker.MinDate : date.Value > picker.MaxDate ? picker.MaxDate : date.Value;
         rendering = false;
 
-        tray.Text = battery != null ? "Mouse şarjı %" + battery.Percent : title.Text;
-        SetTrayIcon(battery != null ? battery.Percent.ToString() : date.HasValue ? days.ToString() : "?",
-                    battery == null ? Color.SteelBlue : battery.Percent <= 20 ? Color.Firebrick : Color.SeaGreen);
+        tray.Text = battery != null ? "Mouse şarjı %" + percent : date.HasValue ? "Mouse pili ~%" + percent + " (tahmini)" : title.Text;
+        SetTrayIcon(percent.HasValue ? percent.ToString() : "?",
+                    percent <= 20 ? Color.Firebrick : battery == null ? Color.SteelBlue : Color.SeaGreen);
     }
 
     // Windows tray icons cannot show text next to them, so the number is drawn into the icon.
@@ -256,6 +339,7 @@ class Panel : Form
         return title.Top < detail.Top && detail.Top < dateRow.Top && dateRow.Top < changed.Top && changed.Top < quit.Top && dateLabel.Left < picker.Left;
     }
 
+    public string TitleText { get { return title.Text; } }
     public void ClickChanged() { changed.PerformClick(); }
     public void PickDate(DateTime date) { picker.Value = date; }
 }
@@ -278,8 +362,8 @@ static class Program
         {
             // Opening the exe again shows the window of the copy that is already running.
             if (!first) { openAgain.Set(); return 0; }
-            string folder = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            Panel panel = new Panel(new DateFile(Path.Combine(folder, "MouseSarj", "pil.txt")));
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MouseSarj");
+            Panel panel = new Panel(new DateFile(Path.Combine(folder, "pil.txt")), new WearFile(Path.Combine(folder, "kullanim.txt")));
             IntPtr created = panel.Handle; // BeginInvoke needs the handle to exist.
             RegisteredWaitHandle wait = ThreadPool.RegisterWaitForSingleObject(openAgain,
                 delegate { panel.BeginInvoke(new MethodInvoker(panel.Open)); }, null, -1, false);
@@ -307,14 +391,33 @@ static class Program
             Check(DateFile.DaysSince(noon.AddHours(-13), noon) == 1, "yesterday");
             Check(DateFile.DaysSince(noon.AddDays(1), noon) == 0, "future date");
 
+            Check(new double[] { 0, 90, 162, 180, 400 }.Select(Wear.Percent).SequenceEqual(new[] { 100, 50, 10, 1, 1 }), "percent");
+            Check(Math.Abs(240 * Wear.Days(60, true) + 1200 * Wear.Days(60, false) - 1) < 1e-9, "typical day");
+            Check(Wear.Days(86400, true) == 1 && Wear.Days(86400, false) == 1.0 / 3, "long gap");
+            Check(Wear.Days(-60, true) == 0, "clock set back");
+
             foreach (uint mouse in Devices.Mice()) log.AppendLine("mouse: " + Devices.Name(mouse));
             Battery found = Devices.MouseBattery();
             log.AppendLine("battery: " + (found == null ? "none" : found.Percent.ToString()));
 
             string path = Path.Combine(folder, "data", "pil.txt");
             DateFile file = new DateFile(path);
+            string wearPath = Path.Combine(folder, "data", "kullanim.txt");
+            DateTime utc = noon.ToUniversalTime();
+            WearFile wear = new WearFile(wearPath);
+            Check(wear.Used == null, "no wear before a date");
+            wear.Update(noon.AddDays(-12), utc, new Point(1, 1));
+            Check(wear.Used == 12, "a date saved by the old version still counts");
+            wear.Update(noon.AddDays(-12), utc.AddSeconds(60), new Point(-5, 9));
+            WearFile again = new WearFile(wearPath);
+            Check(again.Used == wear.Used && again.Used == 12 + Wear.Days(60, true), "wear survives a restart");
+            again.Update(noon.AddDays(-12), utc.AddSeconds(120), new Point(-5, 9));
+            Check(again.Used == wear.Used + Wear.Days(60, false), "still pointer is idle");
+            File.WriteAllText(wearPath, "bozuk 1 2 3");
+            Check(new WearFile(wearPath).Used == null, "bad wear file is ignored");
+            File.Delete(wearPath);
             List<Bitmap> shots = new List<Bitmap>();
-            using (Panel panel = new Panel(file))
+            using (Panel panel = new Panel(file, new WearFile(wearPath)))
             {
                 panel.Show();
                 Check(file.Load() == null, "opening the panel must not save a date");
@@ -323,6 +426,7 @@ static class Program
                 Check(file.Load() == DateTime.Today, "button saves today");
                 panel.PickDate(DateTime.Today.AddDays(-12));
                 Check(file.Load() == DateTime.Today.AddDays(-12), "picker saves the date");
+                Check(panel.TitleText == "~%93", "12 days show about 93 percent, not " + panel.TitleText);
                 panel.Show();
                 shots.Add(panel.Shot());
                 Check(panel.InOrder(), "controls are in order");
