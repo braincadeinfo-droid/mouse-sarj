@@ -1,0 +1,54 @@
+name: Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: call build.bat
+        shell: cmd
+      - name: Self-test
+        shell: pwsh
+        run: |
+          # PowerShell does not wait for GUI programs by itself.
+          $p = Start-Process .\MouseSarj.exe -ArgumentList '--selftest', 'selftest' -Wait -PassThru
+          Get-Content selftest\log.txt
+          exit $p.ExitCode
+      - name: Open, close and open again
+        shell: pwsh
+        run: |
+          function WaitWindow($visible, $what) {
+            foreach ($i in 1..20) {
+              $p.Refresh()
+              if ($p.HasExited) { throw "$what : program exited with $($p.ExitCode)" }
+              if (($p.MainWindowHandle -ne 0) -eq $visible) { "ok: $what"; return }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "FAILED: $what"
+          }
+          $p = Start-Process .\MouseSarj.exe -PassThru
+          WaitWindow $true 'window opens'
+          Start-Process notepad.exe
+          Start-Sleep 2
+          WaitWindow $true 'window stays when another program is used'
+          # Same message as clicking X; CloseMainWindow() counts as Task Manager and ends the program.
+          $user32 = Add-Type -Name User32 -Namespace Test -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr wp, IntPtr lp);'
+          $null = $user32::PostMessage($p.MainWindowHandle, 0x112, 0xF060, 0)
+          WaitWindow $false 'closing hides it to the tray'
+          Start-Process .\MouseSarj.exe -Wait
+          WaitWindow $true 'opening the exe again shows it'
+          Stop-Process $p
+      - uses: actions/upload-artifact@v7
+        with:
+          path: selftest/panel.png
+          archive: false
+      - name: Publish MouseSarj.exe
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view windows > /dev/null 2>&1 || gh release create windows --target main --title "Mouse Şarj (Windows)" --notes "MouseSarj.exe dosyasını indirip açın. Kurulum gerekmez."
+          gh release upload windows MouseSarj.exe --clobber
