@@ -1,0 +1,4 @@
+*.app/
+*.exe
+selftest/
+.DS_Store
