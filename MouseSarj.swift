@@ -23,9 +23,12 @@ enum Wear {
     static let lifeDays = 180.0, idle = 1.0 / 3, active = 13.0 / 3
 
     /// `before` and `now` are packet counts; nil means the count could not be read.
-    static func days(seconds: Double, before: Int?, now: Int?) -> Double {
-        var rate = 1.0 // Unknown, restarted counter, or a gap too long to tell how much of it was use.
-        if let before, let now {
+    /// `sameRun` is false for the first reading after the app starts.
+    static func days(seconds: Double, before: Int?, now: Int?, sameRun: Bool) -> Double {
+        var rate = 1.0 // Unknown: the app was closed, or the counter restarted or cannot be read.
+        if sameRun, seconds > 300 {
+            rate = idle // The app runs every minute, so the computer was asleep.
+        } else if let before, let now {
             if now == before { rate = idle } else if now > before, seconds <= 300 { rate = active }
         }
         return max(0, seconds) / 86400 * rate
@@ -91,6 +94,7 @@ final class Model: ObservableObject {
     @Published private var used = UserDefaults.standard.double(forKey: "usedDays")
     private var tick = UserDefaults.standard.object(forKey: "tick") as? Date
     private var packets = UserDefaults.standard.object(forKey: "packets") as? Int
+    private var savedThisRun = false
     private let hid = IOHIDManagerCreate(kCFAllocatorDefault, 0)
 
     init() {
@@ -118,6 +122,7 @@ final class Model: ObservableObject {
     private func saveWear(at time: Date, packets count: Int?) {
         tick = time
         packets = count
+        savedThisRun = true
         UserDefaults.standard.set(used, forKey: "usedDays")
         UserDefaults.standard.set(time, forKey: "tick")
         UserDefaults.standard.set(count, forKey: "packets")
@@ -130,7 +135,7 @@ final class Model: ObservableObject {
         if battery == nil, changedOn != nil {
             if let tick {
                 let now = Date.now, count = mousePackets()
-                used += Wear.days(seconds: now.timeIntervalSince(tick), before: packets, now: count)
+                used += Wear.days(seconds: now.timeIntervalSince(tick), before: packets, now: count, sameRun: savedThisRun)
                 saveWear(at: now, packets: count)
             } else {
                 restartWear()
@@ -229,13 +234,15 @@ func selfTest() -> Never {
     precondition(daysSince(noon.addingTimeInterval(86400), now: noon) == 0)
     precondition([0, 90, 162, 180, 400].map { Wear.percent(used: $0) } == [100, 50, 10, 1, 1])
     let day = 86400.0
-    precondition(abs(1440 * Wear.days(seconds: 60, before: 5, now: 5) - 1.0 / 3) < 1e-9, "idle")
-    precondition(abs(240 * Wear.days(seconds: 60, before: 5, now: 9) + 1200 * Wear.days(seconds: 60, before: 9, now: 9) - 1) < 1e-9, "typical day")
-    precondition(Wear.days(seconds: day, before: 5, now: 9) == 1, "long gap")
-    precondition(Wear.days(seconds: day, before: 5, now: 5) == 1.0 / 3, "asleep")
-    precondition(Wear.days(seconds: 60, before: 9, now: 5) == 60 / day, "restarted counter")
-    precondition(Wear.days(seconds: 60, before: nil, now: 5) == 60 / day, "unreadable counter")
-    precondition(Wear.days(seconds: -60, before: 5, now: 9) == 0, "clock set back")
+    precondition(abs(1440 * Wear.days(seconds: 60, before: 5, now: 5, sameRun: true) - 1.0 / 3) < 1e-9, "idle")
+    precondition(abs(240 * Wear.days(seconds: 60, before: 5, now: 9, sameRun: true) + 1200 * Wear.days(seconds: 60, before: 9, now: 9, sameRun: true) - 1) < 1e-9, "typical day")
+    precondition(Wear.days(seconds: day, before: 5, now: 9, sameRun: false) == 1, "app was closed")
+    precondition(Wear.days(seconds: day, before: 5, now: 5, sameRun: false) == 1.0 / 3, "app was closed, mouse unused")
+    precondition(Wear.days(seconds: day, before: 5, now: 9, sameRun: true) == 1.0 / 3, "asleep, mouse woke it")
+    precondition(Wear.days(seconds: day, before: 9, now: 5, sameRun: true) == 1.0 / 3, "asleep, counter restarted")
+    precondition(Wear.days(seconds: 60, before: 9, now: 5, sameRun: true) == 60 / day, "restarted counter")
+    precondition(Wear.days(seconds: 60, before: nil, now: 5, sameRun: true) == 60 / day, "unreadable counter")
+    precondition(Wear.days(seconds: -60, before: 5, now: 9, sameRun: true) == 0, "clock set back")
     print("ok, mouse packets:", mousePackets().map(String.init) ?? "unreadable")
     exit(0)
 }

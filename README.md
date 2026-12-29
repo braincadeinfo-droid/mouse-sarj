@@ -5,7 +5,7 @@ Mouse pilini menü çubuğunda (Mac) ya da görev çubuğunda (Windows) göstere
 - **Mouse pil yüzdesi bildiriyorsa** (Magic Mouse, Windows'ta çoğu Bluetooth LE mouse) gerçek yüzdeyi gösterir.
 - **Bildirmiyorsa** (USB alıcılı, kalem pilli mouse'ların çoğu) kalan pili tahmin eder ve `~%62` gibi gösterir. Pili taktığınız tarihi bir kez girin.
 
-Tahmin 180 günlük pil ömrüne dayanır (Microsoft'un Mobile Mouse 1850 için verdiği süre). Mouse'un hareket ettiği dakikalar pili hızlı, durduğu dakikalar yavaş düşürür. Günde 4 saat kullanım normal sayılır. Bu hız oranları varsayımdır, ölçüm değildir. Uygulama kapalıyken ya da mouse başka bilgisayardayken normal kullanım varsayılır.
+Tahmin 180 günlük pil ömrüne dayanır (Microsoft'un Mobile Mouse 1850 için verdiği süre). Mouse'un hareket ettiği dakikalar pili hızlı, durduğu dakikalar yavaş düşürür. Günde 4 saat kullanım normal sayılır. Bu hız oranları varsayımdır, ölçüm değildir. Bilgisayar uykudayken mouse duruyor sayılır. Uygulama kapalıyken ya da mouse başka bilgisayardayken normal kullanım varsayılır.
 
 ## Tarayıcı (kurulum yok)
 

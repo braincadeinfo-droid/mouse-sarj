@@ -122,10 +122,12 @@ static class Wear
 {
     const double LifeDays = 180, Idle = 1.0 / 3, Active = 13.0 / 3;
 
-    public static double Days(double seconds, bool moved)
+    // sameRun is false for the first reading after the program starts.
+    public static double Days(double seconds, bool moved, bool sameRun)
     {
-        // After a long gap (sleep, program closed) nobody knows how much of it was use.
-        double rate = !moved ? Idle : seconds <= 300 ? Active : 1;
+        // The program runs every minute, so a long gap in one run means the computer was asleep.
+        // While the program was closed nobody knows how much was use.
+        double rate = !moved || (sameRun && seconds > 300) ? Idle : seconds <= 300 ? Active : 1;
         return Math.Max(0, seconds) / 86400 * rate;
     }
 
@@ -143,6 +145,7 @@ class WearFile
     public double? Used { get; private set; }
     DateTime tick;
     Point cursor;
+    bool savedThisRun;
 
     public WearFile(string path)
     {
@@ -168,7 +171,7 @@ class WearFile
     // shortcut: a touchpad also moves the pointer and counts as mouse use, read per-device raw input if that matters.
     public void Update(DateTime changedOn, DateTime utc, Point at)
     {
-        if (Used.HasValue) Save(Used.Value + Wear.Days((utc - tick).TotalSeconds, at != cursor), utc, at);
+        if (Used.HasValue) Save(Used.Value + Wear.Days((utc - tick).TotalSeconds, at != cursor, savedThisRun), utc, at);
         else Restart(changedOn, utc, at);
     }
 
@@ -177,10 +180,11 @@ class WearFile
         Used = used;
         tick = utc;
         cursor = at;
+        savedThisRun = true;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, string.Format(CultureInfo.InvariantCulture, "{0:R} {1} {2} {3}", used, utc.Ticks, at.X, at.Y));
+            File.WriteAllText(path, string.Format(CultureInfo.InvariantCulture, "{0:G17} {1} {2} {3}", used, utc.Ticks, at.X, at.Y));
         }
         catch (IOException) { } // The next minute writes it again.
         catch (UnauthorizedAccessException) { }
@@ -392,9 +396,10 @@ static class Program
             Check(DateFile.DaysSince(noon.AddDays(1), noon) == 0, "future date");
 
             Check(new double[] { 0, 90, 162, 180, 400 }.Select(Wear.Percent).SequenceEqual(new[] { 100, 50, 10, 1, 1 }), "percent");
-            Check(Math.Abs(240 * Wear.Days(60, true) + 1200 * Wear.Days(60, false) - 1) < 1e-9, "typical day");
-            Check(Wear.Days(86400, true) == 1 && Wear.Days(86400, false) == 1.0 / 3, "long gap");
-            Check(Wear.Days(-60, true) == 0, "clock set back");
+            Check(Math.Abs(240 * Wear.Days(60, true, true) + 1200 * Wear.Days(60, false, true) - 1) < 1e-9, "typical day");
+            Check(Wear.Days(86400, true, false) == 1 && Wear.Days(86400, false, false) == 1.0 / 3, "program was closed");
+            Check(Wear.Days(86400, true, true) == 1.0 / 3, "computer was asleep");
+            Check(Wear.Days(-60, true, true) == 0, "clock set back");
 
             foreach (uint mouse in Devices.Mice()) log.AppendLine("mouse: " + Devices.Name(mouse));
             Battery found = Devices.MouseBattery();
@@ -410,9 +415,16 @@ static class Program
             Check(wear.Used == 12, "a date saved by the old version still counts");
             wear.Update(noon.AddDays(-12), utc.AddSeconds(60), new Point(-5, 9));
             WearFile again = new WearFile(wearPath);
-            Check(again.Used == wear.Used && again.Used == 12 + Wear.Days(60, true), "wear survives a restart");
+            Check(again.Used == wear.Used && again.Used == 12 + Wear.Days(60, true, true), "wear survives a restart");
             again.Update(noon.AddDays(-12), utc.AddSeconds(120), new Point(-5, 9));
-            Check(again.Used == wear.Used + Wear.Days(60, false), "still pointer is idle");
+            Check(again.Used == wear.Used + Wear.Days(60, false, true), "still pointer is idle");
+            double before = again.Used.Value;
+            again.Update(noon.AddDays(-12), utc.AddSeconds(86520), new Point(7, 7));
+            Check(again.Used == before + 1.0 / 3, "a night asleep is idle even if the mouse woke it");
+            before = again.Used.Value;
+            WearFile reopened = new WearFile(wearPath);
+            reopened.Update(noon.AddDays(-12), utc.AddSeconds(172920), new Point(8, 8));
+            Check(reopened.Used == before + 1, "a day closed is a typical day");
             File.WriteAllText(wearPath, "bozuk 1 2 3");
             Check(new WearFile(wearPath).Used == null, "bad wear file is ignored");
             File.Delete(wearPath);
